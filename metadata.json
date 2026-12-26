@@ -1,0 +1,6 @@
+{
+  "name": "Voter Find",
+  "description": "Voter Find — Bangladesh voter search, role/area access control, and A6 voter slip studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
