@@ -45,6 +45,7 @@ export const masterVoters = pgTable('master_voters', {
   guardianEn: text('guardian_en'),
   mother: text('mother'),
   dob: text('dob').notNull(),
+  gender: text('gender'),
   district: text('district').notNull(),
   upazila: text('upazila').notNull(),
   union: text('union').notNull(),
@@ -59,6 +60,7 @@ export const masterVoters = pgTable('master_voters', {
 export const slipConfigs = pgTable('slip_configs', {
   adminUid: text('admin_uid').primaryKey(),
   templateId: integer('template_id').notNull().default(1),
+  secondaryTemplateId: integer('secondary_template_id').notNull().default(2),
   orientation: text('orientation').notNull().default('portrait'),
   electionTitle: text('election_title').notNull(),
   candidateName: text('candidate_name').notNull(),

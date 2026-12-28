@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS public.master_voters (
   guardian_en text,
   mother text,
   dob text NOT NULL,
+  gender text,
   district text NOT NULL,
   upazila text NOT NULL,
   "union" text NOT NULL,
@@ -59,6 +60,9 @@ CREATE TABLE IF NOT EXISTS public.master_voters (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Safe migration if public.master_voters already existed without gender
+ALTER TABLE public.master_voters ADD COLUMN IF NOT EXISTS gender text;
 
 CREATE TABLE IF NOT EXISTS public.slip_configs (
   admin_uid text PRIMARY KEY,
@@ -74,6 +78,7 @@ CREATE TABLE IF NOT EXISTS public.slip_configs (
   marka_photo text,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.slip_configs ADD COLUMN IF NOT EXISTS secondary_template_id integer NOT NULL DEFAULT 2;
 
 CREATE TABLE IF NOT EXISTS public.user_activities (
   uid text PRIMARY KEY,
@@ -94,6 +99,9 @@ CREATE INDEX IF NOT EXISTS idx_accounts_admin_uid ON public.accounts (admin_uid)
 CREATE INDEX IF NOT EXISTS idx_accounts_role ON public.accounts (role);
 CREATE INDEX IF NOT EXISTS idx_master_voters_area ON public.master_voters (district, upazila, "union", ward);
 CREATE INDEX IF NOT EXISTS idx_master_voters_voter_no ON public.master_voters (voter_no);
+CREATE INDEX IF NOT EXISTS idx_master_voters_gender_serial ON public.master_voters (ward, gender, serial_no);
+CREATE INDEX IF NOT EXISTS idx_master_voters_dob ON public.master_voters (dob);
+CREATE INDEX IF NOT EXISTS idx_master_voters_created_at ON public.master_voters (created_at, id);
 CREATE INDEX IF NOT EXISTS idx_user_activities_updated_at ON public.user_activities (updated_at DESC);
 
 -- Atomic UID rename helper (called strictly by the backend server with service_role)

@@ -5,6 +5,20 @@ import {
   mergeSearchedSerials,
   sanitizeSerialList,
 } from '../lib/activity.ts';
+import {
+  getDistrictNamesForDivision,
+  matchSlipConfigKey,
+  type EffectiveScope,
+} from '../lib/scope.ts';
+import {
+  buildGeoIlikePattern,
+  buildWardOrClause,
+  normalizeGender,
+  resolvePagination,
+  sanitizePostgrestFilterTerm,
+  type VoterGender,
+  type VoterSortMode,
+} from '../lib/voter-query.ts';
 
 export interface DbUser {
   id: number;
@@ -51,6 +65,7 @@ export interface DbVoter {
   guardianEn: string | null;
   mother: string | null;
   dob: string;
+  gender: string | null;
   district: string;
   upazila: string;
   union: string;
@@ -65,6 +80,7 @@ export interface DbVoter {
 export interface DbSlipConfig {
   adminUid: string;
   templateId: number;
+  secondaryTemplateId: number;
   orientation: string;
   electionTitle: string;
   candidateName: string;
@@ -125,6 +141,7 @@ export type VoterInsert = {
   guardianEn?: string | null;
   mother?: string | null;
   dob: string;
+  gender?: string | null;
   district: string;
   upazila: string;
   union: string;
@@ -139,6 +156,7 @@ export type SlipConfigInsert = Omit<DbSlipConfig, 'adminUid' | 'updatedAt'>;
 export const DEFAULT_SLIP_CONFIG = {
   adminUid: 'default',
   templateId: 1,
+  secondaryTemplateId: 2,
   orientation: 'portrait',
   electionTitle: 'ইউনিয়ন পরিষদ সাধারণ নির্বাচন ২০২৬',
   candidateName: 'হাজী আব্দুল করিম',
@@ -252,6 +270,7 @@ const SEED_VOTERS: VoterInsert[] = [
     guardianEn: 'Nurul Islam',
     mother: 'আমেনা বেগম',
     dob: '14/05/1984',
+    gender: 'male',
     district: 'চট্টগ্রাম (Chattogram)',
     upazila: 'সাতকানিয়া (Satkania)',
     union: 'সাতকানিয়া সদর',
@@ -270,6 +289,7 @@ const SEED_VOTERS: VoterInsert[] = [
     guardianEn: 'Abdul Mannan',
     mother: 'রেহেনা আক্তার',
     dob: '22/09/1989',
+    gender: 'female',
     district: 'চট্টগ্রাম (Chattogram)',
     upazila: 'সাতকানিয়া (Satkania)',
     union: 'সাতকানিয়া সদর',
@@ -288,6 +308,7 @@ const SEED_VOTERS: VoterInsert[] = [
     guardianEn: 'Solaiman',
     mother: 'রওশন আরা',
     dob: '25/04/1987',
+    gender: 'male',
     district: 'চট্টগ্রাম (Chattogram)',
     upazila: 'সাতকানিয়া (Satkania)',
     union: 'কেওচিয়া',
@@ -306,6 +327,7 @@ const SEED_VOTERS: VoterInsert[] = [
     guardianEn: 'Abul Bashar',
     mother: 'জয়নব বেগম',
     dob: '12/01/1986',
+    gender: 'male',
     district: 'চট্টগ্রাম (Chattogram)',
     upazila: 'লোহাগাড়া (Lohagara)',
     union: 'আমিরাবাদ',
@@ -324,6 +346,7 @@ const SEED_VOTERS: VoterInsert[] = [
     guardianEn: 'Abdul Jalil',
     mother: 'নূরজাহান বেগম',
     dob: '15/08/1990',
+    gender: 'male',
     district: 'ঢাকা (Dhaka)',
     upazila: 'সাভার (Savar)',
     union: 'আশুলিয়া',
@@ -423,6 +446,7 @@ function mapVoterRow(row: RawRow): DbVoter {
     guardianEn: row['guardian_en'] ? String(row['guardian_en']) : null,
     mother: row['mother'] ? String(row['mother']) : null,
     dob: String(row['dob'] ?? ''),
+    gender: normalizeGender(row['gender']),
     district: String(row['district'] ?? ''),
     upazila: String(row['upazila'] ?? ''),
     union: String(row['union'] ?? ''),
@@ -435,8 +459,8 @@ function mapVoterRow(row: RawRow): DbVoter {
   };
 }
 
-function toVoterRow(data: VoterInsert): RawRow {
-  return {
+function toVoterRow(data: VoterInsert, includeGender = true): RawRow {
+  const row: RawRow = {
     id: data.id,
     serial_no: data.serialNo,
     voter_no: data.voterNo,
@@ -456,12 +480,33 @@ function toVoterRow(data: VoterInsert): RawRow {
     created_by_uid: data.createdByUid ?? null,
     updated_at: new Date().toISOString(),
   };
+  if (includeGender) {
+    row['gender'] = normalizeGender(data.gender);
+  }
+  return row;
+}
+
+const slipSecondaryFallbackCache = new Map<string, number>();
+
+function normalizeTemplateId(value: unknown, fallback = 1): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(18, Math.max(1, Math.round(num)));
 }
 
 function mapSlipConfigRow(row: RawRow): DbSlipConfig {
+  const adminUid = String(row['admin_uid'] ?? 'default');
+  const templateId = normalizeTemplateId(row['template_id'], 1);
+  const rawSecondary = row['secondary_template_id'];
+  const cachedSecondary = slipSecondaryFallbackCache.get(adminUid);
+  const defaultSecondary = templateId === 1 ? 2 : 1;
+  const secondaryTemplateId = rawSecondary !== undefined && rawSecondary !== null
+    ? normalizeTemplateId(rawSecondary, defaultSecondary)
+    : (cachedSecondary !== undefined ? normalizeTemplateId(cachedSecondary, defaultSecondary) : defaultSecondary);
   return {
-    adminUid: String(row['admin_uid'] ?? 'default'),
-    templateId: Number(row['template_id'] ?? 1),
+    adminUid,
+    templateId,
+    secondaryTemplateId,
     orientation: String(row['orientation'] ?? 'portrait'),
     electionTitle: String(row['election_title'] ?? DEFAULT_SLIP_CONFIG.electionTitle),
     candidateName: String(row['candidate_name'] ?? DEFAULT_SLIP_CONFIG.candidateName),
@@ -561,7 +606,7 @@ export async function ensureSeeded(): Promise<void> {
         if ((voterCount ?? 0) === 0) {
           const { error: voterSeedErr } = await supabase
             .from('master_voters')
-            .upsert(SEED_VOTERS.map(toVoterRow), { onConflict: 'id', ignoreDuplicates: true });
+            .upsert(SEED_VOTERS.map((v) => toVoterRow(v)), { onConflict: 'id', ignoreDuplicates: true });
           if (voterSeedErr) throw voterSeedErr;
         }
 
@@ -744,10 +789,233 @@ export async function setAccountStatus(uid: string, status: string): Promise<DbA
   }
 }
 
+export async function updateAccountPasswordHash(
+  uid: string,
+  passwordHash: string,
+): Promise<DbAccount | null> {
+  try {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('accounts')
+      .update({ password_hash: passwordHash, updated_at: new Date().toISOString() })
+      .eq('uid', uid)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    return data ? mapAccountRow(data as RawRow) : null;
+  } catch (error) {
+    rethrowSafe('Failed to update account password:', error);
+  }
+}
+
+function isMissingColumnError(error: unknown, columnName: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: string; message?: string; details?: string };
+  const code = String(e.code || '');
+  const msg = `${e.message || ''} ${e.details || ''}`.toLowerCase();
+  return (
+    (code === '42703' || code === 'PGRST204' || msg.includes('does not exist') || msg.includes('schema cache')) &&
+    msg.includes(columnName.toLowerCase())
+  );
+}
+
+export interface VoterQueryParams {
+  scope: EffectiveScope;
+  division?: string;
+  district?: string;
+  upazila?: string;
+  union?: string;
+  ward?: string;
+  gender?: VoterGender | '';
+  qName?: string;
+  qGuardian?: string;
+  qDob?: string;
+  qGeneral?: string;
+  sort?: VoterSortMode;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface VoterQueryResult {
+  voters: DbVoter[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  genderColumnMissing?: boolean;
+}
+
+// Applies scope + filter predicates directly in PostgREST so lakhs of rows stay fast.
+function applyVoterFilters<T>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  query: any,
+  params: VoterQueryParams,
+  includeGender: boolean,
+): T {
+  let q = query;
+
+  const effectiveDistrict = params.scope.district !== 'ALL' ? params.scope.district : (params.district || 'ALL');
+  const effectiveDivision = params.scope.division !== 'ALL' ? params.scope.division : (params.division || 'ALL');
+  const effectiveUpazila = params.scope.upazila !== 'ALL' ? params.scope.upazila : (params.upazila || 'ALL');
+  const effectiveUnion = params.scope.union !== 'ALL' ? params.scope.union : (params.union || 'ALL');
+
+  if (effectiveDistrict && effectiveDistrict !== 'ALL') {
+    const pattern = buildGeoIlikePattern(effectiveDistrict);
+    if (pattern) q = q.ilike('district', pattern);
+  } else if (effectiveDivision && effectiveDivision !== 'ALL') {
+    const distNames = getDistrictNamesForDivision(effectiveDivision);
+    if (distNames.length > 0) {
+      const clauses = distNames
+        .map((n) => sanitizePostgrestFilterTerm(n))
+        .filter(Boolean)
+        .map((n) => `district.ilike.%${n}%`);
+      if (clauses.length > 0) q = q.or(clauses.join(','));
+    }
+  }
+
+  if (effectiveUpazila && effectiveUpazila !== 'ALL') {
+    const pattern = buildGeoIlikePattern(effectiveUpazila);
+    if (pattern) q = q.ilike('upazila', pattern);
+  }
+
+  if (effectiveUnion && effectiveUnion !== 'ALL') {
+    const pattern = buildGeoIlikePattern(effectiveUnion);
+    if (pattern) q = q.ilike('union', pattern);
+  }
+
+  // Ward filtering: combine explicit ward filter with scope.wards safely
+  if (params.ward && params.ward !== 'ALL') {
+    const wardClause = buildWardOrClause(params.ward);
+    if (wardClause) q = q.or(wardClause);
+  } else if (params.scope.wards !== 'ALL' && Array.isArray(params.scope.wards) && params.scope.wards.length > 0) {
+    const clauses = params.scope.wards
+      .map((w) => buildWardOrClause(w))
+      .filter((c): c is string => Boolean(c));
+    if (clauses.length > 0) {
+      q = q.or(Array.from(new Set(clauses.join(',').split(','))).join(','));
+    }
+  }
+
+  if (includeGender && params.gender) {
+    if (params.gender === 'male') {
+      q = q.or('gender.eq.male,gender.eq.পুরুষ,gender.eq.Male,gender.eq.M');
+    } else if (params.gender === 'female') {
+      q = q.or('gender.eq.female,gender.eq.মহিলা,gender.eq.Female,gender.eq.F');
+    }
+  }
+
+  if (params.qName) {
+    const t = sanitizePostgrestFilterTerm(params.qName);
+    if (t) {
+      q = q.or(`name.ilike.%${t}%,name_en.ilike.%${t}%,voter_no.ilike.%${t}%,serial_no.ilike.%${t}%`);
+    }
+  }
+
+  if (params.qGuardian) {
+    const t = sanitizePostgrestFilterTerm(params.qGuardian);
+    if (t) {
+      q = q.or(`guardian.ilike.%${t}%,guardian_en.ilike.%${t}%`);
+    }
+  }
+
+  if (params.qDob) {
+    const t = sanitizePostgrestFilterTerm(params.qDob);
+    if (t) {
+      const slash = sanitizePostgrestFilterTerm(t.replace(/-/g, '/'));
+      const dash = sanitizePostgrestFilterTerm(t.replace(/\//g, '-'));
+      if (slash && dash && slash !== dash) {
+        q = q.or(`dob.ilike.%${slash}%,dob.ilike.%${dash}%`);
+      } else {
+        q = q.ilike('dob', `%${t}%`);
+      }
+    }
+  }
+
+  if (params.qGeneral) {
+    const t = sanitizePostgrestFilterTerm(params.qGeneral);
+    if (t) {
+      q = q.or(
+        [
+          `name.ilike.%${t}%`,
+          `name_en.ilike.%${t}%`,
+          `guardian.ilike.%${t}%`,
+          `voter_no.ilike.%${t}%`,
+          `serial_no.ilike.%${t}%`,
+          `union.ilike.%${t}%`,
+          `upazila.ilike.%${t}%`,
+          `district.ilike.%${t}%`,
+        ].join(','),
+      );
+    }
+  }
+
+  return q as T;
+}
+
+export async function countVotersForScope(scope: EffectiveScope): Promise<number> {
+  try {
+    const supabase = getSupabaseClient();
+    const base = supabase.from('master_voters').select('id', { count: 'exact', head: true });
+    const query = applyVoterFilters<typeof base>(base, { scope }, false);
+    const { count, error } = await query;
+    if (error) throw error;
+    return Number(count ?? 0);
+  } catch (error) {
+    rethrowSafe('Failed to count voters:', error);
+  }
+}
+
+export async function queryVotersPaginated(params: VoterQueryParams): Promise<VoterQueryResult> {
+  const { page, pageSize, from, to } = resolvePagination(params.page, params.pageSize);
+  const sort: VoterSortMode = params.sort || 'created_asc';
+
+  const runQuery = async (includeGender: boolean) => {
+    const supabase = getSupabaseClient();
+    let base = supabase.from('master_voters').select('*', { count: 'exact' });
+    base = applyVoterFilters<typeof base>(base, params, includeGender);
+
+    if (sort === 'serial_asc') {
+      base = base.order('serial_no', { ascending: true }).order('id', { ascending: true });
+    } else if (sort === 'serial_desc') {
+      base = base.order('serial_no', { ascending: false }).order('id', { ascending: false });
+    } else {
+      base = base.order('created_at', { ascending: true }).order('id', { ascending: true });
+    }
+
+    return base.range(from, to);
+  };
+
+  try {
+    let { data, error, count } = await runQuery(Boolean(params.gender));
+    let genderColumnMissing = false;
+    if (error && params.gender && isMissingColumnError(error, 'gender')) {
+      genderColumnMissing = true;
+      ({ data, error, count } = await runQuery(false));
+    }
+    if (error) throw error;
+    const total = Number(count ?? 0);
+    return {
+      voters: (data ?? []).map((row) => mapVoterRow(row as RawRow)),
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      genderColumnMissing,
+    };
+  } catch (error) {
+    rethrowSafe('Failed to query voters:', error);
+  }
+}
+
 export async function getAllVoters(): Promise<DbVoter[]> {
   try {
     const supabase = getSupabaseClient();
-    const { data, error } = await supabase.from('master_voters').select('*');
+    const { data, error } = await supabase
+      .from('master_voters')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(0, 99);
     if (error) throw error;
     return (data ?? []).map((row) => mapVoterRow(row as RawRow));
   } catch (error) {
@@ -771,10 +1039,21 @@ export async function upsertVoter(data: VoterInsert): Promise<DbVoter> {
     const supabase = getSupabaseClient();
     const { data: saved, error } = await supabase
       .from('master_voters')
-      .upsert(toVoterRow(data), { onConflict: 'id' })
+      .upsert(toVoterRow(data, true), { onConflict: 'id' })
       .select()
       .single();
-    if (error) throw error;
+    if (error) {
+      if (isMissingColumnError(error, 'gender')) {
+        const retry = await supabase
+          .from('master_voters')
+          .upsert(toVoterRow(data, false), { onConflict: 'id' })
+          .select()
+          .single();
+        if (retry.error) throw retry.error;
+        return mapVoterRow(retry.data as RawRow);
+      }
+      throw error;
+    }
     return mapVoterRow(saved as RawRow);
   } catch (error) {
     rethrowSafe('Failed to save voter:', error);
@@ -831,33 +1110,157 @@ export async function getMasterSlipConfig(): Promise<DbSlipConfig> {
 }
 
 export async function saveMasterSlipConfig(data: SlipConfigInsert): Promise<DbSlipConfig> {
+  return saveSlipConfigForAdmin('default', data);
+}
+
+export async function getSlipConfigForAdmin(
+  adminUid: string,
+  aliases: ReadonlyArray<string | null | undefined> = [],
+): Promise<{ config: DbSlipConfig; isCustom: boolean }> {
+  const target = adminUid && adminUid.trim() ? adminUid.trim() : 'default';
+  if (target.toLowerCase() === 'default') {
+    return { config: await getMasterSlipConfig(), isCustom: false };
+  }
+  try {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('slip_configs')
+      .select('*')
+      .eq('admin_uid', target)
+      .maybeSingle();
+    if (error) throw error;
+    if (data) {
+      return { config: mapSlipConfigRow(data as RawRow), isCustom: true };
+    }
+
+    // Fallback: match trimmed/case-insensitive UID, email, or username keys in slip_configs
+    const { data: keyRows, error: keysErr } = await supabase
+      .from('slip_configs')
+      .select('admin_uid');
+    if (keysErr) throw keysErr;
+    const storedKeys = (keyRows ?? [])
+      .map((r) => String((r as RawRow)['admin_uid'] ?? ''))
+      .filter((k) => Boolean(k) && k.toLowerCase() !== 'default');
+    const matchedKey = matchSlipConfigKey(storedKeys, [target, ...aliases]);
+    if (matchedKey) {
+      const { data: matchedRow, error: matchErr } = await supabase
+        .from('slip_configs')
+        .select('*')
+        .eq('admin_uid', matchedKey)
+        .maybeSingle();
+      if (matchErr) throw matchErr;
+      if (matchedRow) {
+        return { config: mapSlipConfigRow(matchedRow as RawRow), isCustom: true };
+      }
+    }
+
+    const fallback = await getMasterSlipConfig();
+    return { config: fallback, isCustom: false };
+  } catch (error) {
+    rethrowSafe('Failed to fetch admin slip config:', error);
+  }
+}
+
+export async function saveSlipConfigForAdmin(
+  adminUid: string,
+  data: SlipConfigInsert,
+): Promise<DbSlipConfig> {
+  const target = adminUid && adminUid.trim() ? adminUid.trim() : 'default';
+  const primaryId = normalizeTemplateId(data.templateId, 1);
+  const secondaryId = normalizeTemplateId(data.secondaryTemplateId, primaryId === 1 ? 2 : 1);
+  slipSecondaryFallbackCache.set(target, secondaryId);
+
+  const basePayload: Record<string, unknown> = {
+    admin_uid: target,
+    template_id: primaryId,
+    orientation: data.orientation,
+    election_title: data.electionTitle,
+    candidate_name: data.candidateName,
+    candidate_role: data.candidateRole,
+    marka_name: data.markaName,
+    marka_preset: data.markaPreset,
+    slogan: data.slogan,
+    candidate_photo: data.candidatePhoto,
+    marka_photo: data.markaPhoto,
+    updated_at: new Date().toISOString(),
+  };
+
   try {
     const supabase = getSupabaseClient();
     const { data: saved, error } = await supabase
       .from('slip_configs')
       .upsert(
         {
-          admin_uid: 'default',
-          template_id: data.templateId,
-          orientation: data.orientation,
-          election_title: data.electionTitle,
-          candidate_name: data.candidateName,
-          candidate_role: data.candidateRole,
-          marka_name: data.markaName,
-          marka_preset: data.markaPreset,
-          slogan: data.slogan,
-          candidate_photo: data.candidatePhoto,
-          marka_photo: data.markaPhoto,
-          updated_at: new Date().toISOString(),
+          ...basePayload,
+          secondary_template_id: secondaryId,
         },
         { onConflict: 'admin_uid' },
       )
       .select()
       .single();
-    if (error) throw error;
+    if (error) {
+      const msg = String(error.message || '');
+      if (/secondary_template_id|column .* does not exist|Could not find the .* column/i.test(msg)) {
+        const { data: fallbackSaved, error: fbError } = await supabase
+          .from('slip_configs')
+          .upsert(basePayload, { onConflict: 'admin_uid' })
+          .select()
+          .single();
+        if (fbError) throw fbError;
+        return {
+          ...mapSlipConfigRow(fallbackSaved as RawRow),
+          secondaryTemplateId: secondaryId,
+        };
+      }
+      throw error;
+    }
     return mapSlipConfigRow(saved as RawRow);
   } catch (error) {
     rethrowSafe('Failed to save slip config:', error);
+  }
+}
+
+export async function deleteSlipConfigForAdmin(adminUid: string): Promise<void> {
+  const target = adminUid && adminUid.trim() ? adminUid.trim() : '';
+  if (!target || target === 'default') return;
+  try {
+    const supabase = getSupabaseClient();
+    const { error } = await supabase.from('slip_configs').delete().eq('admin_uid', target);
+    if (error) throw error;
+  } catch (error) {
+    console.error(
+      'Failed to delete admin slip config:',
+      error instanceof Error ? error.message.slice(0, 200) : error,
+    );
+  }
+}
+
+export async function migrateSlipConfigAdminUid(oldUid: string, newUid: string): Promise<void> {
+  if (!oldUid || !newUid || oldUid === newUid || oldUid === 'default' || newUid === 'default') return;
+  try {
+    const supabase = getSupabaseClient();
+    const { data: existing, error: readErr } = await supabase
+      .from('slip_configs')
+      .select('*')
+      .eq('admin_uid', oldUid)
+      .maybeSingle();
+    if (readErr || !existing) return;
+    const row = existing as RawRow;
+    const { error: upsertErr } = await supabase.from('slip_configs').upsert(
+      {
+        ...row,
+        admin_uid: newUid,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'admin_uid' },
+    );
+    if (upsertErr) throw upsertErr;
+    await supabase.from('slip_configs').delete().eq('admin_uid', oldUid);
+  } catch (error) {
+    console.error(
+      'Failed to migrate admin slip config:',
+      error instanceof Error ? error.message.slice(0, 200) : error,
+    );
   }
 }
 

@@ -126,6 +126,18 @@ export function resolveDivisionForDistrict(districtLabel: string | null | undefi
   return null;
 }
 
+export function getDistrictNamesForDivision(divisionLabel: string | null | undefined): string[] {
+  if (!divisionLabel || divisionLabel === 'ALL') return [];
+  const target = String(divisionLabel).trim().toLowerCase();
+  const names: string[] = [];
+  for (const [en, bnName, divLabel] of DISTRICT_TO_DIVISION_PAIRS) {
+    if (voterMatchesText(divLabel, target)) {
+      names.push(bnName, en);
+    }
+  }
+  return Array.from(new Set(names));
+}
+
 const BN_TO_EN_DIGITS: Record<string, string> = {
   '০': '0',
   '১': '1',
@@ -212,6 +224,16 @@ export function getEffectiveAccountScope(
   };
 }
 
+function stripGeoAdminSuffix(text: string): string {
+  return text
+    .replace(/ঁ/g, '')
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/সিটি কর্পোরেশন|ইউনিয়ন|পৌরসভা|থানা|জেলা|বিভাগ|উপজেলা|সদর|pourashava|union|city corporation|thana|sadar/gi, ' ')
+    .replace(/[.,\-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function voterMatchesText(voterVal: string | null | undefined, scopeVal: string | null | undefined): boolean {
   if (!scopeVal || scopeVal === 'ALL') return true;
   if (!voterVal) return false;
@@ -220,7 +242,10 @@ export function voterMatchesText(voterVal: string | null | undefined, scopeVal: 
   if (vLow === sLow || vLow.includes(sLow) || sLow.includes(vLow)) return true;
   const vBn = vLow.split('(')[0].trim();
   const sBn = sLow.split('(')[0].trim();
-  return Boolean(vBn && sBn && (vBn === sBn || vBn.includes(sBn) || sBn.includes(vBn)));
+  if (vBn && sBn && (vBn === sBn || vBn.includes(sBn) || sBn.includes(vBn))) return true;
+  const vCore = stripGeoAdminSuffix(vLow);
+  const sCore = stripGeoAdminSuffix(sLow);
+  return Boolean(vCore && sCore && (vCore === sCore || vCore.includes(sCore) || sCore.includes(vCore)));
 }
 
 export function isVoterInScope(voter: VoterScopeInput, scope: EffectiveScope): boolean {
@@ -256,3 +281,61 @@ export function isSafeImageDataUrl(val: string | null | undefined): boolean {
   if (val.length > 3_500_000) return false;
   return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(val);
 }
+
+export function resolveSlipOwnerUid(
+  caller: { uid: string; role: string; adminUid?: string | null },
+  requestedAdminUid?: string | null,
+): string {
+  const cleanReq = typeof requestedAdminUid === 'string' ? requestedAdminUid.trim() : '';
+  if (caller.role === 'superadmin') {
+    return cleanReq || 'default';
+  }
+  if (caller.role === 'admin') {
+    return caller.uid;
+  }
+  return caller.adminUid && caller.adminUid.trim() ? caller.adminUid.trim() : 'default';
+}
+
+export function resolveSlipSaveTarget(
+  caller: { uid: string; role: string },
+  requestedAdminUid?: string | null,
+): string | null {
+  if (caller.role === 'superadmin') {
+    const cleanReq = typeof requestedAdminUid === 'string' ? requestedAdminUid.trim() : '';
+    return cleanReq || 'default';
+  }
+  if (caller.role === 'admin') {
+    return caller.uid;
+  }
+  return null;
+}
+
+export function matchSlipConfigKey(
+  storedKeys: ReadonlyArray<string>,
+  candidates: ReadonlyArray<string | null | undefined>,
+): string | null {
+  const cleanCandidates = Array.from(
+    new Set(
+      candidates
+        .map((c) => (typeof c === 'string' ? c.trim() : ''))
+        .filter((c) => Boolean(c) && c.toLowerCase() !== 'default'),
+    ),
+  );
+  if (cleanCandidates.length === 0) return null;
+
+  for (const cand of cleanCandidates) {
+    const exact = storedKeys.find((k) => k === cand);
+    if (exact) return exact;
+  }
+
+  const lowerCandidates = new Set(cleanCandidates.map((c) => c.toLowerCase()));
+  for (const key of storedKeys) {
+    const norm = key.trim().toLowerCase();
+    if (norm && norm !== 'default' && lowerCandidates.has(norm)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+

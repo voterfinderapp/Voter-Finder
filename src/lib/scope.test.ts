@@ -121,3 +121,29 @@ test('isSafeImageDataUrl allows image data URLs and blocks script/svg payloads',
   assert.equal(isSafeImageDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
   assert.equal(isSafeImageDataUrl('javascript:alert(1)'), false);
 });
+
+test('isVoterInScope matches clean Bengali names with suffixes and chandrabindu', () => {
+  const scope = {
+    division: 'চট্টগ্রাম',
+    district: 'চট্টগ্রাম',
+    upazila: 'সাতকানিয়া',
+    areaType: 'union',
+    union: 'কেঁওচিয়া ইউনিয়ন',
+    wards: ['১ নং ওয়ার্ড'],
+  };
+  assert.equal(
+    isVoterInScope(
+      { district: 'চট্টগ্রাম (Chattogram)', upazila: 'সাতকানিয়া (Satkania)', union: 'কেওচিয়া', ward: 'ওয়ার্ড ০১' },
+      scope,
+    ),
+    true,
+  );
+  assert.equal(
+    isVoterInScope(
+      { district: 'ঢাকা (Dhaka)', upazila: 'সাভার (Savar)', union: 'আশুলিয়া', ward: 'ওয়ার্ড ০১' },
+      { ...scope, division: 'ঢাকা', district: 'ঢাকা', upazila: 'সাভার', union: 'আশুলিয়া ইউনিয়ন' },
+    ),
+    true,
+  );
+});
+

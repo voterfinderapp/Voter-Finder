@@ -86,3 +86,32 @@ export function getSupabaseClient(): SupabaseClient {
 
   return cachedClient;
 }
+
+/**
+ * Returns a fresh non-persistent Supabase client for Auth OTP flows
+ * so verifyOtp / signUp never mutate the singleton service_role DB client.
+ */
+export function createSupabaseAuthClient(): SupabaseClient {
+  const url = normalizeSupabaseUrl(process.env['SUPABASE_URL'] || '');
+  const anonKey = (process.env['SUPABASE_ANON_KEY'] || '').trim();
+  const serviceKey = (process.env['SUPABASE_SERVICE_ROLE_KEY'] || '').trim();
+  const key = anonKey || serviceKey;
+
+  if (!url || !key) {
+    throw new SupabaseNotConfiguredError();
+  }
+  if (!isValidSupabaseUrl(url)) {
+    throw new SupabaseNotConfiguredError(
+      'SUPABASE_URL সঠিক নয়! AI Studio Settings → Secrets-এ সঠিক Supabase Project URL দিন।',
+    );
+  }
+
+  return createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
